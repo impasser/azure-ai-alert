@@ -1,0 +1,433 @@
+<!DOCTYPE html>
+<html lang="zh-Hant">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Azure AI Token 用量告警系統</title>
+  <link rel="stylesheet" href="/static/styles.css" />
+</head>
+<body>
+  <!-- 登入首頁 -->
+  <section id="loginView" class="login-wrapper hidden">
+    <div class="login-card">
+      <div class="brand-badge">Azure Monitor × AI Token Guard</div>
+      <h1>Azure AI 告警管理系統</h1>
+      <p>即時監控訂閱下所有 Azure AI 帳號與模型 Token 用量，支援多區間門檻與 Telegram 自動推播。</p>
+      <form id="loginForm">
+        <div class="form-group">
+          <label for="loginUsername">管理員帳號</label>
+          <input id="loginUsername" type="text" autocomplete="username" placeholder="請輸入管理員帳號" required />
+        </div>
+        <div class="form-group">
+          <label for="loginPassword">管理員密碼</label>
+          <input id="loginPassword" type="password" autocomplete="current-password" placeholder="請輸入管理員密碼" required />
+        </div>
+        <div id="loginError" class="form-hint" style="color: var(--danger); margin-bottom: 12px;"></div>
+        <button type="submit" class="btn btn-primary btn-block" id="loginSubmitBtn">登入系統</button>
+      </form>
+    </div>
+  </section>
+
+  <!-- 管理後台主畫面 -->
+  <section id="appView" class="hidden" style="display:flex; flex-direction:column; flex:1;">
+    <header class="topbar">
+      <div class="topbar-inner">
+        <div class="brand-title">
+          <div class="brand-icon">AI</div>
+          <div>
+            <h2>Azure AI Token 用量告警系統</h2>
+            <div class="brand-subtitle" id="welcomeUser">管理員主控台</div>
+          </div>
+        </div>
+        <div class="topbar-actions">
+          <span class="sched-pill" id="schedulerStatusText">排程載入中...</span>
+          <button class="btn btn-primary" id="runCheckNowBtn">立即執行檢查</button>
+          <button class="btn btn-secondary" id="logoutBtn">登出</button>
+        </div>
+      </div>
+    </header>
+
+    <main class="main-container">
+      <nav class="nav-tabs">
+        <button class="tab-btn active" data-tab="dashboardTab">總覽與檢查日誌</button>
+        <button class="tab-btn" data-tab="rulesTab">告警條件規則</button>
+        <button class="tab-btn" data-tab="settingsTab">Azure 與通知設定</button>
+      </nav>
+
+      <!-- Tab 1: 總覽與檢查日誌 -->
+      <div id="dashboardTab" class="tab-panel">
+        <div class="stats-grid">
+          <div class="stat-card">
+            <div class="stat-label">Azure 訂閱 / 已探索 AI 帳號</div>
+            <div class="stat-value" id="statAzureAccounts">0 / 0</div>
+            <div class="stat-sub" id="statAzureStatus">尚未設定憑證</div>
+          </div>
+          <div class="stat-card">
+            <div class="stat-label">啟用中的告警規則</div>
+            <div class="stat-value" id="statRulesCount">0 / 0</div>
+            <div class="stat-sub">多時間視窗與多層級條件</div>
+          </div>
+          <div class="stat-card">
+            <div class="stat-label">Telegram 告警通知</div>
+            <div class="stat-value" id="statTelegramStatus">未啟用</div>
+            <div class="stat-sub">支援多頻道與個人接收</div>
+          </div>
+          <div class="stat-card">
+            <div class="stat-label">生效中的抑制冷卻</div>
+            <div class="stat-value" id="statSuppressionsCount">0</div>
+            <div class="stat-sub">各規則與目標獨立抑制</div>
+          </div>
+        </div>
+
+        <!-- 生效中的抑制列表 (有抑制項目時顯示) -->
+        <div class="card hidden" id="suppressionsCard">
+          <div class="card-header">
+            <div>
+              <h3>目前處於抑制冷卻期的告警</h3>
+              <p class="card-desc">抑制僅針對「同一條規則 + 同一目標」避免重複洗版，不會影響其他規則或其他帳號觸發。</p>
+            </div>
+            <button class="btn btn-secondary btn-sm" id="clearAllSuppressionsBtn">全部解除抑制</button>
+          </div>
+          <div class="table-wrap">
+            <table>
+              <thead>
+                <tr>
+                  <th>規則名稱</th>
+                  <th>抑制目標</th>
+                  <th>上次觸發用量</th>
+                  <th>上次通知時間</th>
+                  <th>冷卻結束時間</th>
+                  <th>操作</th>
+                </tr>
+              </thead>
+              <tbody id="suppressionsTableBody"></tbody>
+            </table>
+          </div>
+        </div>
+
+        <!-- 每個警示的實際檢查結果日誌 -->
+        <div class="card">
+          <div class="card-header">
+            <div>
+              <h3>警示規則檢查日誌</h3>
+              <p class="card-desc">記錄每次排程與手動檢查時各規則的實際 Token 用量（未超標也會完整保留，可點選查看各模型明細）。</p>
+            </div>
+            <button class="btn btn-secondary btn-sm" id="refreshLogsBtn">重新整理</button>
+          </div>
+
+          <div class="toolbar">
+            <select id="logStatusFilter">
+              <option value="all">所有狀態</option>
+              <option value="triggered">僅顯示超標 (已告警/抑制/失敗)</option>
+              <option value="ok">正常未超標</option>
+              <option value="alert_sent">已觸發告警</option>
+              <option value="suppressed">抑制冷卻中</option>
+              <option value="notify_failed">推播失敗</option>
+            </select>
+            <select id="logRuleFilter">
+              <option value="">所有告警規則</option>
+            </select>
+            <span class="form-hint" id="logsTotalText" style="margin:0;"></span>
+          </div>
+
+          <div class="table-wrap">
+            <table>
+              <thead>
+                <tr>
+                  <th>檢查時間</th>
+                  <th>規則名稱 / 統計區間</th>
+                  <th>評估目標</th>
+                  <th>實際用量 / 門檻</th>
+                  <th>Prompt / Generated</th>
+                  <th>狀態</th>
+                  <th>明細</th>
+                </tr>
+              </thead>
+              <tbody id="logsTableBody">
+                <tr><td colspan="7" style="text-align:center; color:var(--text-muted);">載入中...</td></tr>
+              </tbody>
+            </table>
+          </div>
+
+          <div style="display:flex; justify-content:space-between; align-items:center; margin-top:14px;">
+            <button class="btn btn-secondary btn-sm" id="logsPrevBtn">上一頁</button>
+            <span class="form-hint" id="logsPageInfo">第 1 頁</span>
+            <button class="btn btn-secondary btn-sm" id="logsNextBtn">下一頁</button>
+          </div>
+        </div>
+
+        <!-- 歷次檢查任務執行摘要 -->
+        <div class="card">
+          <div class="card-header">
+            <div>
+              <h3>歷次檢查執行摘要</h3>
+              <p class="card-desc">最近 15 次排程或手動檢查任務的執行狀態。</p>
+            </div>
+          </div>
+          <div class="table-wrap">
+            <table>
+              <thead>
+                <tr>
+                  <th>批次 #</th>
+                  <th>觸發方式</th>
+                  <th>開始時間</th>
+                  <th>狀態</th>
+                  <th>執行摘要</th>
+                </tr>
+              </thead>
+              <tbody id="runsTableBody"></tbody>
+            </table>
+          </div>
+        </div>
+      </div>
+
+      <!-- Tab 2: 告警條件規則 -->
+      <div id="rulesTab" class="tab-panel hidden">
+        <div class="card">
+          <div class="card-header">
+            <div>
+              <h3>告警條件列表</h3>
+              <p class="card-desc">可自由設定多組不同時間範圍與 Token 門檻（例如：過去 24 小時超過 1,000 萬、過去 1 小時超過 100 萬、過去 15 分鐘超過 50 萬）。</p>
+            </div>
+            <button class="btn btn-primary" id="addRuleBtn">+ 新增告警條件</button>
+          </div>
+
+          <div class="table-wrap">
+            <table>
+              <thead>
+                <tr>
+                  <th>啟用</th>
+                  <th>規則名稱</th>
+                  <th>統計區間 (API Timespan)</th>
+                  <th>評估層級與篩選</th>
+                  <th>告警門檻</th>
+                  <th>獨立抑制時間</th>
+                  <th>操作</th>
+                </tr>
+              </thead>
+              <tbody id="rulesTableBody"></tbody>
+            </table>
+          </div>
+        </div>
+      </div>
+
+      <!-- Tab 3: Azure 與通知設定 -->
+      <div id="settingsTab" class="tab-panel hidden">
+        <form id="settingsForm">
+          <!-- Azure 設定 -->
+          <div class="card">
+            <div class="card-header">
+              <div>
+                <h3>Azure 服務主體與訂閱設定</h3>
+                <p class="card-desc">請確認應用程式在目標訂閱（或 AI 資源）具備 <code>Monitoring Reader (監控讀取者)</code> 或 <code>Reader (讀取者)</code> 角色權限，程式將自動探索訂閱下所有 AI 帳號。</p>
+              </div>
+              <button type="button" class="btn btn-secondary" id="discoverAzureBtn">測試連線 & 自動探索訂閱與 AI 帳號</button>
+            </div>
+
+            <div class="form-grid">
+              <div class="form-group">
+                <label for="azureTenantId">租用戶 ID (Tenant ID)</label>
+                <input id="azureTenantId" type="text" placeholder="例如：xxxxxxxx-xxxx-xxxx-xxxx-xxxxxxxxxxxx" />
+              </div>
+              <div class="form-group">
+                <label for="azureClientId">應用程式 ID (Application / Client ID)</label>
+                <input id="azureClientId" type="text" placeholder="例如：xxxxxxxx-xxxx-xxxx-xxxx-xxxxxxxxxxxx" />
+              </div>
+              <div class="form-group">
+                <label for="azureClientSecret">應用程式密碼 (Client Secret)</label>
+                <input id="azureClientSecret" type="password" placeholder="輸入密碼值 (Secret Value)" />
+                <div class="form-hint">已儲存的密碼會以遮罩保護，若不修改請維持原狀即可。</div>
+              </div>
+            </div>
+
+            <div class="form-grid" style="margin-top: 8px;">
+              <div class="form-group">
+                <label for="checkIntervalMinutes">自動檢查間隔（分鐘）</label>
+                <input id="checkIntervalMinutes" type="number" min="1" max="1440" value="5" />
+                <div class="form-hint">設定每隔幾分鐘自動向 Azure Monitor 查詢一次所有啟用的規則。</div>
+              </div>
+              <div class="form-group" style="display:flex; align-items:center; padding-top:22px;">
+                <label class="checkbox-row">
+                  <input id="schedulerEnabled" type="checkbox" checked />
+                  <span>啟用背景定時自動檢查</span>
+                </label>
+              </div>
+            </div>
+
+            <hr style="border:none; border-top:1px solid var(--border); margin: 16px 0;" />
+
+            <div class="form-group">
+              <div style="display:flex; justify-content:space-between; align-items:center; margin-bottom:10px; flex-wrap:wrap; gap:8px;">
+                <label style="margin:0;">監控的 Azure 訂閱 ID 列表</label>
+                <button type="button" class="btn btn-secondary btn-sm" id="addSubscriptionRowBtn">+ 新增訂閱 ID</button>
+              </div>
+              <div id="subscriptionsListContainer"></div>
+              <div class="form-hint">系統會自動掃描每個啟用訂閱下所有的 <code>Microsoft.CognitiveServices/accounts</code> AI 帳號。</div>
+            </div>
+
+            <div id="discoveredBox" class="hidden" style="margin-top:16px; padding:14px; background:var(--surface-alt); border:1px solid var(--border); border-radius:10px;">
+              <div style="font-weight:600; font-size:13.5px; margin-bottom:8px;">探索結果</div>
+              <div id="discoveredContent" style="font-size:13px;"></div>
+            </div>
+          </div>
+
+          <!-- Telegram 與告警渠道設定 -->
+          <div class="card">
+            <div class="card-header">
+              <div>
+                <h3>告警通知渠道設定</h3>
+                <p class="card-desc">勾選啟用 Telegram 告警後，當任一規則超標且不在抑制期間內，將自動發送訂閱、帳號與模型的 Token 明細。</p>
+              </div>
+            </div>
+
+            <div class="form-group">
+              <label class="checkbox-row">
+                <input id="telegramEnabled" type="checkbox" />
+                <span>使用 Telegram 告警</span>
+              </label>
+            </div>
+
+            <div id="telegramConfigSection" class="hidden" style="padding:16px; background:var(--surface-alt); border:1px solid var(--border); border-radius:10px; margin-bottom:16px;">
+              <div class="form-group">
+                <label for="telegramBotToken">Telegram Bot Token</label>
+                <input id="telegramBotToken" type="password" placeholder="例如：123456789:ABCdefGHIjklMNOpqrSTUvwxYZ" />
+                <div class="form-hint">透過 @BotFather 建立機器人取得 Token；若推播至頻道，請將機器人加入頻道並設為管理員。</div>
+              </div>
+
+              <div class="form-group" style="margin-bottom:8px;">
+                <div style="display:flex; justify-content:space-between; align-items:center; margin-bottom:10px; flex-wrap:wrap; gap:8px;">
+                  <label style="margin:0;">接收頻道 ID 或個人 Chat ID（可設定多個）</label>
+                  <div style="display:flex; gap:8px;">
+                    <button type="button" class="btn btn-secondary btn-sm" id="addTgRecipientBtn">+ 新增接收對象</button>
+                    <button type="button" class="btn btn-secondary btn-sm" id="testTelegramBtn">發送測試訊息</button>
+                  </div>
+                </div>
+                <div id="tgRecipientsContainer"></div>
+                <div class="form-hint">支援個人 Chat ID（如 <code>123456789</code>）、群組/頻道數字 ID（如 <code>-1001234567890</code>）或公開頻道（如 <code>@my_alert_channel</code>）。</div>
+              </div>
+            </div>
+
+            <div style="padding:12px 14px; border:1px dashed var(--border); border-radius:8px; color:var(--text-muted); font-size:13px;">
+              📧 <strong>郵件告警 (Email / SMTP)：</strong>系統已預留多通道通知擴充架構，未來可在此無縫新增郵件告警設定。
+            </div>
+          </div>
+
+          <div style="display:flex; justify-content:flex-end; gap:12px;">
+            <button type="submit" class="btn btn-primary" id="saveSettingsBtn">儲存所有設定</button>
+          </div>
+        </form>
+      </div>
+    </main>
+  </section>
+
+  <!-- 規則新增/編輯 Modal -->
+  <div id="ruleModal" class="modal-backdrop hidden">
+    <div class="modal-box">
+      <div class="modal-header">
+        <h3 id="ruleModalTitle">新增告警條件</h3>
+        <button type="button" class="btn btn-secondary btn-sm" id="closeRuleModalBtn">✕</button>
+      </div>
+      <form id="ruleForm">
+        <input type="hidden" id="ruleIdInput" />
+        <div class="form-group">
+          <label for="ruleNameInput">規則名稱</label>
+          <input id="ruleNameInput" type="text" placeholder="例如：過去 24 小時總用量超過 1,000 萬" required />
+        </div>
+
+        <div class="form-grid">
+          <div class="form-group">
+            <label for="ruleWindowValue">查詢過去時間長度</label>
+            <div style="display:flex; gap:8px;">
+              <input id="ruleWindowValue" type="number" min="1" max="3650" value="1" required style="flex:1;" />
+              <select id="ruleWindowUnit" style="width:120px;">
+                <option value="minutes">分鐘</option>
+                <option value="hours" selected>小時</option>
+                <option value="days">天</option>
+              </select>
+            </div>
+            <div class="form-hint" id="ruleWindowPreview">對應 API timespan: PT1H</div>
+          </div>
+
+          <div class="form-group">
+            <label for="ruleThresholdInput">告警門檻（Token 總數）</label>
+            <input id="ruleThresholdInput" type="number" min="1" step="1" value="1000000" required />
+            <div class="form-hint" id="ruleThresholdPreview">約 100.0 萬 Tokens</div>
+          </div>
+        </div>
+
+        <div class="form-grid">
+          <div class="form-group">
+            <label for="ruleScopeLevel">門檻計算範圍</label>
+            <select id="ruleScopeLevel">
+              <option value="subscription">整個訂閱總和（告警附各帳號與模型明細）</option>
+              <option value="account">單一 AI 帳號總和（告警附該帳號各模型明細）</option>
+              <option value="model">單一模型部署（針對單一模型獨立判斷）</option>
+            </select>
+          </div>
+
+          <div class="form-group">
+            <label for="ruleMetricType">計算 Token 類型</label>
+            <select id="ruleMetricType">
+              <option value="total">總計 (ProcessedPromptTokens + GeneratedTokens)</option>
+              <option value="prompt">僅輸入 (ProcessedPromptTokens)</option>
+              <option value="generated">僅輸出 (GeneratedTokens)</option>
+            </select>
+          </div>
+        </div>
+
+        <div class="form-grid">
+          <div class="form-group">
+            <label for="ruleSubFilter">限定訂閱 ID（選填，預設 * 代表全部）</label>
+            <input id="ruleSubFilter" type="text" value="*" placeholder="* 或指定訂閱 ID" />
+          </div>
+          <div class="form-group">
+            <label for="ruleAccFilter">限定 AI 帳號名稱（選填，預設 * 代表全部）</label>
+            <input id="ruleAccFilter" type="text" value="*" placeholder="* 或指定 AI 帳號名稱" />
+          </div>
+        </div>
+
+        <div class="form-grid">
+          <div class="form-group">
+            <label for="ruleCooldownInput">通知抑制冷卻時間（分鐘）</label>
+            <input id="ruleCooldownInput" type="number" min="0" max="10080" value="60" required />
+            <div class="form-hint">在冷卻分鐘數內，此規則對同一目標只通知一次，不會抑制其他規則。設為 0 則每次檢查皆通知。</div>
+          </div>
+          <div class="form-group" style="display:flex; align-items:center; padding-top:22px;">
+            <label class="checkbox-row">
+              <input id="ruleEnabledInput" type="checkbox" checked />
+              <span>啟用此告警規則</span>
+            </label>
+          </div>
+        </div>
+
+        <div class="modal-footer">
+          <button type="button" class="btn btn-secondary" id="cancelRuleModalBtn">取消</button>
+          <button type="submit" class="btn btn-primary">儲存規則</button>
+        </div>
+      </form>
+    </div>
+  </div>
+
+  <!-- 日誌模型明細 Modal -->
+  <div id="detailModal" class="modal-backdrop hidden">
+    <div class="modal-box">
+      <div class="modal-header">
+        <h3 id="detailModalTitle">檢查記錄模型明細</h3>
+        <button type="button" class="btn btn-secondary btn-sm" id="closeDetailModalBtn">✕</button>
+      </div>
+      <div id="detailModalBody"></div>
+      <div class="modal-footer">
+        <button type="button" class="btn btn-primary" id="okDetailModalBtn">關閉</button>
+      </div>
+    </div>
+  </div>
+
+  <div class="toast-container" id="toastContainer"></div>
+
+  <footer class="site-footer">
+    Lucas YU製作
+  </footer>
+
+  <script src="/static/app.js"></script>
+</body>
+</html>

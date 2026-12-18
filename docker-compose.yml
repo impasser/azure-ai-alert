@@ -1,0 +1,15 @@
+services:
+  azure-ai-alert:
+    # 若使用 GitHub Actions 自動編譯發布的映像檔，可改為 image: ghcr.io/impasser/azure-ai-alert:latest
+    build: .
+    container_name: azure-ai-alert
+    restart: unless-stopped
+    ports:
+      - "8000:8000"
+    environment:
+      - ADMIN_USERNAME=${ADMIN_USERNAME:-admin}
+      - ADMIN_PASSWORD=${ADMIN_PASSWORD:-PleaseChangeMe123!}
+      - TZ=${TZ:-Asia/Taipei}
+      - LOG_RETENTION_DAYS=${LOG_RETENTION_DAYS:-30}
+    volumes:
+      - ./data:/app/data
